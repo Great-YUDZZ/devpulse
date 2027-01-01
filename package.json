@@ -1,0 +1,95 @@
+{
+  "name": "devpulse",
+  "displayName": "DevPulse",
+  "description": "Track coding time, commits, and activity in one sidebar. Local first, optional GitHub sync.",
+  "version": "0.1.0",
+  "publisher": "Great-YUDZZ",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "keywords": [
+    "time-tracking",
+    "git",
+    "contributions",
+    "heatmap",
+    "productivity"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./out/extension.js",
+  "scripts": {
+    "vscode:prepublish": "npm run compile",
+    "compile": "node ./node_modules/typescript/bin/tsc -p ./",
+    "watch": "node ./node_modules/typescript/bin/tsc -watch -p ./",
+    "lint": "node ./node_modules/eslint/bin/eslint.js src test",
+    "test": "npm run compile && node ./node_modules/mocha/bin/mocha.js \"out/test/unit/**/*.test.js\" --timeout 10000",
+    "vsix": "node ./node_modules/@vscode/vsce/vsce package"
+  },
+  "contributes": {
+    "commands": [
+      {
+        "command": "devpulse.showInfo",
+        "title": "DevPulse: Show Info"
+      }
+    ],
+    "configuration": {
+      "title": "DevPulse",
+      "properties": {
+        "devpulse.idleTimeoutMinutes": {
+          "type": "number",
+          "default": 5,
+          "minimum": 1,
+          "maximum": 60,
+          "description": "Minutes without activity before time tracking pauses automatically."
+        },
+        "devpulse.goalMinutesPerDay": {
+          "type": "number",
+          "default": 120,
+          "minimum": 0,
+          "description": "Daily coding goal in minutes, used by the status bar and sidebar."
+        },
+        "devpulse.excludePatterns": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "Glob patterns for files that should not be tracked, for example **/*.lock or secrets/**."
+        },
+        "devpulse.sync.mode": {
+          "type": "string",
+          "enum": [
+            "local",
+            "github"
+          ],
+          "enumDescriptions": [
+            "Store everything on this machine only. No GitHub login is requested.",
+            "Also sync daily aggregates to a private GitHub Gist for backup and multi-device use."
+          ],
+          "default": "local",
+          "description": "Where DevPulse stores its data. Local is the default."
+        },
+        "devpulse.sync.includeCommitMessages": {
+          "type": "boolean",
+          "default": false,
+          "description": "When syncing to GitHub, include commit messages. Off by default for privacy."
+        }
+      }
+    }
+  },
+  "devDependencies": {
+    "@types/mocha": "^10.0.10",
+    "@types/node": "^22.0.0",
+    "@types/vscode": "^1.85.0",
+    "@vscode/vsce": "^3.2.1",
+    "eslint": "^9.13.0",
+    "mocha": "^10.7.3",
+    "typescript": "^5.6.2",
+    "typescript-eslint": "^8.11.0"
+  }
+}
