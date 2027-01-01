@@ -14,7 +14,7 @@ describe('package manifest', () => {
     };
     assert.strictEqual(manifest.name, 'devpulse');
     assert.strictEqual(manifest.displayName, 'DevPulse');
-    assert.strictEqual(manifest.main, './out/extension.js');
+    assert.strictEqual(manifest.main, './out/src/extension.js');
   });
 
   it('defaults sync mode to local', () => {

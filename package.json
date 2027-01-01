@@ -21,7 +21,7 @@
   "activationEvents": [
     "onStartupFinished"
   ],
-  "main": "./out/extension.js",
+  "main": "./out/src/extension.js",
   "scripts": {
     "vscode:prepublish": "npm run compile",
     "compile": "node ./node_modules/typescript/bin/tsc -p ./",
@@ -31,6 +31,24 @@
     "vsix": "node ./node_modules/@vscode/vsce/vsce package"
   },
   "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "devpulse",
+          "title": "DevPulse",
+          "icon": "media/icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "devpulse": [
+        {
+          "type": "webview",
+          "id": "devpulse.sidebar",
+          "name": "Dashboard"
+        }
+      ]
+    },
     "commands": [
       {
         "command": "devpulse.showInfo",
@@ -39,6 +57,11 @@
       {
         "command": "devpulse.togglePause",
         "title": "DevPulse: Pause or Resume Tracking"
+      },
+      {
+        "command": "devpulse.refresh",
+        "title": "DevPulse: Refresh Dashboard",
+        "icon": "$(refresh)"
       }
     ],
     "configuration": {

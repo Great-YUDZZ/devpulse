@@ -1,16 +1,20 @@
 import { randomUUID } from 'crypto';
 import * as vscode from 'vscode';
 import { createEmptyDay } from './core/aggregator';
-import { toDateKey } from './core/dates';
+import { addDays, toDateKey } from './core/dates';
 import { findRepoRoot, getHeadSha, harvestCommits } from './git/gitLog';
 import { GitWatcher } from './git/watcher';
 import { totalMinutes } from './core/scoring';
 import { DayCache } from './storage/dayCache';
 import { LocalStore } from './storage/localStore';
 import { ActivityTracker, formatDuration } from './tracking/tracker';
+import { buildDashboard, buildDayDetail } from './webview/dashboard';
+import { SidebarProvider } from './webview/sidebarProvider';
 
 let tracker: ActivityTracker | undefined;
 let dayCache: DayCache | undefined;
+let store: LocalStore | undefined;
+let sidebarProvider: SidebarProvider | undefined;
 let flushTimer: NodeJS.Timeout | undefined;
 const gitWatchers = new Map<string, GitWatcher>();
 
@@ -35,9 +39,12 @@ function scheduleFlush(): void {
   // Debounce 5 detik: event edit sangat sering, penulisan file dibuat berkala.
   flushTimer = setTimeout(() => {
     flushTimer = undefined;
-    void dayCache?.flush().catch((error: unknown) => {
-      console.error('DevPulse: gagal menulis data lokal', error);
-    });
+    void dayCache
+      ?.flush()
+      .then(() => sidebarProvider?.refresh())
+      .catch((error: unknown) => {
+        console.error('DevPulse: gagal menulis data lokal', error);
+      });
   }, 5000);
 }
 
@@ -86,7 +93,7 @@ async function registerWorkspaceRoots(): Promise<void> {
 }
 
 export function activate(context: vscode.ExtensionContext): void {
-  const store = new LocalStore(context.globalStorageUri.fsPath);
+  store = new LocalStore(context.globalStorageUri.fsPath);
   dayCache = new DayCache(store);
   const config = vscode.workspace.getConfiguration('devpulse');
 
@@ -117,6 +124,56 @@ export function activate(context: vscode.ExtensionContext): void {
   );
   context.subscriptions.push(tracker);
 
+  sidebarProvider = new SidebarProvider(context.extensionUri, {
+    loadDashboard: async () => {
+      const today = toDateKey(new Date());
+      await dayCache?.flush();
+      const days = store ? await store.loadRange(addDays(today, -370), today) : new Map();
+      const currentConfig = vscode.workspace.getConfiguration('devpulse');
+      const syncMode = currentConfig.get<'local' | 'github'>('sync.mode', 'local');
+      return buildDashboard(days, today, {
+        paused: tracker?.isPaused() ?? false,
+        syncMode,
+        syncLabel: syncMode === 'github' ? 'GitHub sync' : 'Local only',
+        goalMinutes: currentConfig.get<number>('goalMinutesPerDay', 120),
+      });
+    },
+    loadDayDetail: async (date: string) => {
+      await dayCache?.flush();
+      const days = new Map();
+      const day = store ? await store.getDay(date) : undefined;
+      if (day) {
+        days.set(date, day);
+      }
+      return buildDayDetail(days, date);
+    },
+    togglePause: async () => {
+      tracker?.togglePause();
+    },
+    syncNow: async () => {
+      const mode = vscode.workspace.getConfiguration('devpulse').get<string>('sync.mode', 'local');
+      await vscode.window.showInformationMessage(
+        mode === 'github'
+          ? 'DevPulse: sync GitHub akan diaktifkan pada tahap berikutnya.'
+          : 'DevPulse berjalan dalam mode lokal. Ubah devpulse.sync.mode ke github untuk sync.'
+      );
+    },
+  });
+  context.subscriptions.push(
+    vscode.window.registerWebviewViewProvider('devpulse.sidebar', sidebarProvider, {
+      webviewOptions: { retainContextWhenHidden: true },
+    })
+  );
+  context.subscriptions.push(
+    vscode.commands.registerCommand('devpulse.refresh', async () => {
+      await registerWorkspaceRoots().catch(() => undefined);
+      for (const root of gitWatchers.keys()) {
+        await harvestRoot(root).catch(() => undefined);
+      }
+      await sidebarProvider?.refresh();
+    })
+  );
+
   void registerWorkspaceRoots().catch((error: unknown) => {
     console.error('DevPulse: gagal mendaftarkan git watcher', error);
   });
@@ -137,6 +194,7 @@ export function activate(context: vscode.ExtensionContext): void {
         readExcludePatterns(),
         updated.get<number>('goalMinutesPerDay', 120)
       );
+      void sidebarProvider?.refresh();
     })
   );
 
@@ -173,6 +231,8 @@ export async function deactivate(): Promise<void> {
   }
   tracker?.dispose();
   tracker = undefined;
+  sidebarProvider = undefined;
+  store = undefined;
   if (dayCache) {
     await dayCache.flush().catch(() => undefined);
     dayCache = undefined;
