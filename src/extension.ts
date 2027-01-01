@@ -2,6 +2,8 @@ import { randomUUID } from 'crypto';
 import * as vscode from 'vscode';
 import { createEmptyDay } from './core/aggregator';
 import { toDateKey } from './core/dates';
+import { findRepoRoot, getHeadSha, harvestCommits } from './git/gitLog';
+import { GitWatcher } from './git/watcher';
 import { totalMinutes } from './core/scoring';
 import { DayCache } from './storage/dayCache';
 import { LocalStore } from './storage/localStore';
@@ -10,6 +12,7 @@ import { ActivityTracker, formatDuration } from './tracking/tracker';
 let tracker: ActivityTracker | undefined;
 let dayCache: DayCache | undefined;
 let flushTimer: NodeJS.Timeout | undefined;
+const gitWatchers = new Map<string, GitWatcher>();
 
 function getDeviceId(context: vscode.ExtensionContext): string {
   const existing = context.globalState.get<string>('devpulse.deviceId');
@@ -36,6 +39,50 @@ function scheduleFlush(): void {
       console.error('DevPulse: gagal menulis data lokal', error);
     });
   }, 5000);
+}
+
+/** Panen commit 366 hari terakhir dari satu repository root ke cache lokal. */
+async function harvestRoot(repoRoot: string): Promise<void> {
+  if (!dayCache) {
+    return;
+  }
+  const since = new Date(Date.now() - 366 * 24 * 60 * 60 * 1000).toISOString();
+  const commits = await harvestCommits(repoRoot, since);
+  let addedAny = false;
+  for (const commit of commits) {
+    if (await dayCache.applyCommit(commit)) {
+      addedAny = true;
+    }
+  }
+  if (addedAny) {
+    scheduleFlush();
+  }
+}
+
+/** Daftarkan watcher untuk root repository dari semua workspace folder aktif, tanpa duplikat. */
+async function registerWorkspaceRoots(): Promise<void> {
+  const folders = vscode.workspace.workspaceFolders ?? [];
+  for (const folder of folders) {
+    let root: string;
+    try {
+      root = await findRepoRoot(folder.uri.fsPath);
+    } catch {
+      continue;
+    }
+    if (gitWatchers.has(root)) {
+      continue;
+    }
+    const watcher = new GitWatcher({
+      repoRoot: root,
+      getHeadSha: () => getHeadSha(root),
+      onChange: () => harvestRoot(root),
+    });
+    gitWatchers.set(root, watcher);
+    await watcher.start();
+    void harvestRoot(root).catch((error: unknown) => {
+      console.error(`DevPulse: gagal initial harvest untuk ${root}`, error);
+    });
+  }
 }
 
 export function activate(context: vscode.ExtensionContext): void {
@@ -69,6 +116,15 @@ export function activate(context: vscode.ExtensionContext): void {
     }
   );
   context.subscriptions.push(tracker);
+
+  void registerWorkspaceRoots().catch((error: unknown) => {
+    console.error('DevPulse: gagal mendaftarkan git watcher', error);
+  });
+  context.subscriptions.push(
+    vscode.workspace.onDidChangeWorkspaceFolders(() => {
+      void registerWorkspaceRoots().catch(() => undefined);
+    })
+  );
 
   context.subscriptions.push(
     vscode.workspace.onDidChangeConfiguration((event) => {
@@ -107,6 +163,10 @@ export function activate(context: vscode.ExtensionContext): void {
 }
 
 export async function deactivate(): Promise<void> {
+  for (const watcher of gitWatchers.values()) {
+    watcher.dispose();
+  }
+  gitWatchers.clear();
   if (flushTimer) {
     clearTimeout(flushTimer);
     flushTimer = undefined;
