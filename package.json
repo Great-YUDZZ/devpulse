@@ -35,6 +35,10 @@
       {
         "command": "devpulse.showInfo",
         "title": "DevPulse: Show Info"
+      },
+      {
+        "command": "devpulse.togglePause",
+        "title": "DevPulse: Pause or Resume Tracking"
       }
     ],
     "configuration": {
