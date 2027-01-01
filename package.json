@@ -62,6 +62,11 @@
         "command": "devpulse.refresh",
         "title": "DevPulse: Refresh Dashboard",
         "icon": "$(refresh)"
+      },
+      {
+        "command": "devpulse.syncNow",
+        "title": "DevPulse: Sync to GitHub",
+        "icon": "$(sync)"
       }
     ],
     "configuration": {

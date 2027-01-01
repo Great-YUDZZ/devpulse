@@ -58,6 +58,43 @@ export class LocalStore {
     await this.saveMonth(monthKey, month);
   }
 
+  /** Muat semua hari dari semua file bulan yang ada. Dipakai untuk payload sync. */
+  async loadAll(): Promise<Map<string, DayStats>> {
+    const result = new Map<string, DayStats>();
+    let entries: string[];
+    try {
+      entries = await fs.readdir(this.dataDir);
+    } catch {
+      return result;
+    }
+    const monthKeys = entries
+      .filter((entry) => /^\d{4}-\d{2}\.json$/.test(entry))
+      .map((entry) => entry.slice(0, 7))
+      .sort();
+    for (const monthKey of monthKeys) {
+      const month = await this.loadMonth(monthKey);
+      for (const [date, day] of Object.entries(month)) {
+        result.set(date, day);
+      }
+    }
+    return result;
+  }
+
+  /** Simpan banyak hari dengan mengelompokkan per bulan agar file ditulis sekali per bulan. */
+  async saveDays(days: Iterable<DayStats>): Promise<void> {
+    const byMonth = new Map<string, MonthRecord>();
+    for (const day of days) {
+      const monthKey = monthKeyOf(day.date);
+      const existing = byMonth.get(monthKey);
+      const record = existing ?? (await this.loadMonth(monthKey));
+      record[day.date] = day;
+      byMonth.set(monthKey, record);
+    }
+    for (const [monthKey, record] of byMonth) {
+      await this.saveMonth(monthKey, record);
+    }
+  }
+
   /** Muat semua hari dalam rentang inklusif, dikembalikan sebagai map berdasarkan tanggal. */
   async loadRange(startDate: string, endDate: string): Promise<Map<string, DayStats>> {
     const result = new Map<string, DayStats>();

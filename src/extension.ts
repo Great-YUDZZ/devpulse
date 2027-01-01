@@ -7,6 +7,9 @@ import { GitWatcher } from './git/watcher';
 import { totalMinutes } from './core/scoring';
 import { DayCache } from './storage/dayCache';
 import { LocalStore } from './storage/localStore';
+import { mergeDayMaps, sanitizeDayForSync } from './core/merge';
+import { DayStats } from './core/types';
+import { buildSyncPayload, GistSync } from './sync/gistSync';
 import { ActivityTracker, formatDuration } from './tracking/tracker';
 import { buildDashboard, buildDayDetail } from './webview/dashboard';
 import { SidebarProvider } from './webview/sidebarProvider';
@@ -16,6 +19,10 @@ let dayCache: DayCache | undefined;
 let store: LocalStore | undefined;
 let sidebarProvider: SidebarProvider | undefined;
 let flushTimer: NodeJS.Timeout | undefined;
+let syncTimer: NodeJS.Timeout | undefined;
+let extensionContext: vscode.ExtensionContext | undefined;
+let currentDeviceId = 'unknown-device';
+let syncStatusText = 'GitHub sync';
 const gitWatchers = new Map<string, GitWatcher>();
 
 function getDeviceId(context: vscode.ExtensionContext): string {
@@ -41,11 +48,112 @@ function scheduleFlush(): void {
     flushTimer = undefined;
     void dayCache
       ?.flush()
-      .then(() => sidebarProvider?.refresh())
+      .then(() => {
+        scheduleSyncPush();
+        return sidebarProvider?.refresh();
+      })
       .catch((error: unknown) => {
         console.error('DevPulse: gagal menulis data lokal', error);
       });
   }, 5000);
+}
+
+function getSyncMode(): 'local' | 'github' {
+  return vscode.workspace.getConfiguration('devpulse').get<'local' | 'github'>('sync.mode', 'local');
+}
+
+function getSyncLabel(): string {
+  return getSyncMode() === 'github' ? syncStatusText : 'Local only';
+}
+
+async function makeGistSync(interactive: boolean): Promise<GistSync | undefined> {
+  const session = await vscode.authentication.getSession('github', ['gist'], {
+    createIfNone: interactive,
+  });
+  if (!session) {
+    return undefined;
+  }
+  return new GistSync({
+    fetchFn: (url, init) => fetch(url, init),
+    accessToken: session.accessToken,
+    gistId: extensionContext?.globalState.get<string>('devpulse.gistId'),
+    onGistId: (gistId) => {
+      void extensionContext?.globalState.update('devpulse.gistId', gistId);
+    },
+  });
+}
+
+async function pushToGist(sync: GistSync): Promise<void> {
+  if (!store) {
+    return;
+  }
+  await dayCache?.flush();
+  const includeMessages = vscode.workspace
+    .getConfiguration('devpulse')
+    .get<boolean>('sync.includeCommitMessages', false);
+  const local = await store.loadAll();
+  const sanitized = new Map<string, DayStats>();
+  for (const [date, day] of local) {
+    sanitized.set(date, sanitizeDayForSync(day, includeMessages));
+  }
+  await sync.push(buildSyncPayload(sanitized, currentDeviceId));
+  syncStatusText = `GitHub synced ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+}
+
+async function pullAndMerge(sync: GistSync): Promise<void> {
+  if (!store || !dayCache) {
+    return;
+  }
+  await dayCache.flush();
+  const remote = await sync.pull();
+  const local = await store.loadAll();
+  const merged = mergeDayMaps(local, remote.days);
+  await store.saveDays(merged.values());
+  dayCache.clearCache();
+}
+
+/** Push tertunda 2 menit setelah perubahan lokal pertama. Timer yang sudah berjalan tidak direset agar push tetap terjadi saat coding terus berjalan. */
+function scheduleSyncPush(): void {
+  if (getSyncMode() !== 'github' || syncTimer) {
+    return;
+  }
+  syncTimer = setTimeout(() => {
+    syncTimer = undefined;
+    void (async () => {
+      const sync = await makeGistSync(false);
+      if (sync) {
+        await pushToGist(sync);
+      }
+    })()
+      .then(() => sidebarProvider?.refresh())
+      .catch((error: unknown) => console.error('DevPulse: sync GitHub tertunda gagal', error));
+  }, 120000);
+  if (typeof syncTimer.unref === 'function') {
+    syncTimer.unref();
+  }
+}
+
+async function performSyncNow(): Promise<void> {
+  if (getSyncMode() !== 'github') {
+    await vscode.window.showInformationMessage(
+      'DevPulse berjalan dalam mode lokal. Ubah devpulse.sync.mode ke github untuk sync.'
+    );
+    return;
+  }
+  const sync = await makeGistSync(true);
+  if (!sync) {
+    await vscode.window.showInformationMessage('DevPulse: login GitHub dibatalkan, sync tidak dijalankan.');
+    return;
+  }
+  try {
+    await pullAndMerge(sync);
+    await pushToGist(sync);
+    await vscode.window.showInformationMessage('DevPulse: sync selesai.');
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    await vscode.window.showErrorMessage(`DevPulse: sync gagal. ${message}`);
+  }
+  await sidebarProvider?.refresh();
 }
 
 /** Panen commit 366 hari terakhir dari satu repository root ke cache lokal. */
@@ -93,13 +201,15 @@ async function registerWorkspaceRoots(): Promise<void> {
 }
 
 export function activate(context: vscode.ExtensionContext): void {
+  extensionContext = context;
+  currentDeviceId = getDeviceId(context);
   store = new LocalStore(context.globalStorageUri.fsPath);
   dayCache = new DayCache(store);
   const config = vscode.workspace.getConfiguration('devpulse');
 
   tracker = new ActivityTracker(
     {
-      deviceId: getDeviceId(context),
+      deviceId: currentDeviceId,
       idleTimeoutMs: config.get<number>('idleTimeoutMinutes', 5) * 60000,
       heartbeatMs: 30000,
       excludePatterns: readExcludePatterns(),
@@ -134,7 +244,7 @@ export function activate(context: vscode.ExtensionContext): void {
       return buildDashboard(days, today, {
         paused: tracker?.isPaused() ?? false,
         syncMode,
-        syncLabel: syncMode === 'github' ? 'GitHub sync' : 'Local only',
+        syncLabel: getSyncLabel(),
         goalMinutes: currentConfig.get<number>('goalMinutesPerDay', 120),
       });
     },
@@ -151,17 +261,17 @@ export function activate(context: vscode.ExtensionContext): void {
       tracker?.togglePause();
     },
     syncNow: async () => {
-      const mode = vscode.workspace.getConfiguration('devpulse').get<string>('sync.mode', 'local');
-      await vscode.window.showInformationMessage(
-        mode === 'github'
-          ? 'DevPulse: sync GitHub akan diaktifkan pada tahap berikutnya.'
-          : 'DevPulse berjalan dalam mode lokal. Ubah devpulse.sync.mode ke github untuk sync.'
-      );
+      await performSyncNow();
     },
   });
   context.subscriptions.push(
     vscode.window.registerWebviewViewProvider('devpulse.sidebar', sidebarProvider, {
       webviewOptions: { retainContextWhenHidden: true },
+    })
+  );
+  context.subscriptions.push(
+    vscode.commands.registerCommand('devpulse.syncNow', async () => {
+      await performSyncNow();
     })
   );
   context.subscriptions.push(
@@ -173,6 +283,17 @@ export function activate(context: vscode.ExtensionContext): void {
       await sidebarProvider?.refresh();
     })
   );
+
+  if (getSyncMode() === 'github') {
+    // Pull senyap saat startup hanya bila sesi GitHub sudah ada. Tidak pernah memicu prompt login.
+    void (async () => {
+      const sync = await makeGistSync(false);
+      if (sync) {
+        await pullAndMerge(sync);
+        await sidebarProvider?.refresh();
+      }
+    })().catch((error: unknown) => console.error('DevPulse: pull awal dari GitHub gagal', error));
+  }
 
   void registerWorkspaceRoots().catch((error: unknown) => {
     console.error('DevPulse: gagal mendaftarkan git watcher', error);
@@ -195,6 +316,9 @@ export function activate(context: vscode.ExtensionContext): void {
         updated.get<number>('goalMinutesPerDay', 120)
       );
       void sidebarProvider?.refresh();
+      if (getSyncMode() === 'github') {
+        scheduleSyncPush();
+      }
     })
   );
 
@@ -221,6 +345,10 @@ export function activate(context: vscode.ExtensionContext): void {
 }
 
 export async function deactivate(): Promise<void> {
+  if (syncTimer) {
+    clearTimeout(syncTimer);
+    syncTimer = undefined;
+  }
   for (const watcher of gitWatchers.values()) {
     watcher.dispose();
   }

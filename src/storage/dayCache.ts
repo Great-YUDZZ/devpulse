@@ -59,4 +59,10 @@ export class DayCache {
   hasPendingChanges(): boolean {
     return this.dirty.size > 0;
   }
+
+  /** Buang cache memori setelah data ditulis ulang dari luar, misalnya hasil merge sync. */
+  clearCache(): void {
+    this.cache.clear();
+    this.dirty.clear();
+  }
 }
